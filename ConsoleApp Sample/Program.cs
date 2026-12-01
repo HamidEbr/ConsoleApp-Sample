@@ -1,72 +1,62 @@
-در این پروژه، یک Minimal API با .NET 10 پیاده‌سازی شده است که باید ساختار مناسبی برای مدیریت خطاها (شامل Business Error، System Error و External Service Error) داشته باشد. هدف اصلی، طراحی Global Exception Handling، پیاده‌سازی Custom Exception، Logging مناسب و تولید Error Response استاندارد است.
+using System.Diagnostics;
+using Microsoft.AspNetCore.Diagnostics;
 
-چالش‌های اصلی
- طراحی Global Exception Handling و مدیریت انواع خطا در Minimal API 
- در این پروژه یک Minimal API با .NET 10 ایجاد شده که باید ساختار مناسبی برای مدیریت انواع خطاها (Business, System, External Service) داشته باشد. هدف، طراحی و پیاده‌سازی Global Exception Handling، تعریف Custom Exceptionها، Logging صحیح و تولید Error Response استاندارد است.
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddProblemDetails();
+builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 
-چالش اصلی
-پیاده‌سازی Global Exception Handling به‌گونه‌ای که بتواند انواع خطاهای Business، System و External Service را تشخیص داده و پاسخ مناسب (StatusCode و Body) برگرداند.
-تعریف و استفاده از Custom Exceptionها برای Business و External Service Error.
-پیاده‌سازی Logging مناسب برای هر نوع Exception.
-تولید خروجی استاندارد برای خطاها شامل نوع خطا، پیام و TraceId.
-راهنمایی (Hint)
-برای مدیریت خطاها در سطح Global، معمولاً از Middleware اختصاصی استفاده می‌شود.
-برای هر نوع Exception (Business, System, External)، باید StatusCode و ساختار پاسخ مناسب را در نظر بگیرید.
-Custom Exceptionها باید به‌درستی تعریف شده و در مسیرهای مرتبط استفاده شوند.
-Logging باید به‌صورت مناسب و با توجه به نوع Exception انجام شود.
-برای تولید خروجی استاندارد خطا، می‌توانید یک کلاس مدل مناسب طراحی کنید.
-
-  //Program.cs
-  var builder = WebApplication.CreateBuilder(args);
 var app = builder.Build();
+app.UseExceptionHandler();
 
-app.MapGet("/business", () =>
-{
-    throw new InvalidOperationException("Business error occurred");
-});
+app.MapGet("/business", IResult () =>
+    throw new BusinessException("The order is already closed."));
 
-app.MapGet("/system", () =>
-{
-    throw new NullReferenceException("System error occurred");
-});
+app.MapGet("/system", IResult () =>
+    throw new NullReferenceException("Unexpected null value."));
 
-app.MapGet("/external", async () =>
-{
-    throw new HttpRequestException("External service error");
-});
+app.MapGet("/external", IResult () =>
+    throw new ExternalServiceException(
+        "Payment service call failed.",
+        new HttpRequestException("Connection failed.")));
 
 app.Run();
-//ErrorResponse.cs
-public class ErrorResponse
+
+sealed class BusinessException(string message) : Exception(message) { }
+
+sealed class ExternalServiceException(string message, Exception inner)
+    : Exception(message, inner) { }
+
+sealed class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logger)
+    : IExceptionHandler
 {
-    public string Type { get; set; }
-    public string Message { get; set; }
-    public string TraceId { get; set; }
-}
-
-//ExceptionHandlingMiddleware.cs
-using System.Threading.Tasks;
-using Microsoft.AspNetCore.Http;
-
-public class ExceptionHandlingMiddleware
-{
-    private readonly RequestDelegate _next;
-    public ExceptionHandlingMiddleware(RequestDelegate next)
+    public async ValueTask<bool> TryHandleAsync(
+        HttpContext context, Exception exception, CancellationToken ct)
     {
-        _next = next;
-    }
+        var traceId = Activity.Current?.Id ?? context.TraceIdentifier;
 
-    public async Task InvokeAsync(HttpContext context)
-    {
-        await _next(context);
-    }
-}
-//ExternalServiceException.cs
-using System;
+        var (status, type, title, detail) = exception switch
+        {
+            BusinessException ex => (409, "business", "Business conflict", ex.Message),
+            ExternalServiceException => (502, "external", "Upstream failure",
+                "The external service could not complete the request."),
+            _ => (500, "system", "Internal server error",
+                "An unexpected error occurred.")
+        };
 
-public class ExternalServiceException : Exception
-{
-    public ExternalServiceException(string message) : base(message)
-    {
+        if (exception is BusinessException)
+            logger.LogWarning("Business conflict. TraceId: {TraceId}", traceId);
+        else
+            logger.LogError(exception, "{ErrorType} failure. TraceId: {TraceId}",
+                type, traceId);
+
+        await Results.Problem(
+            statusCode: status,
+            type: $"urn:problem:{type}",
+            title: title,
+            detail: detail,
+            extensions: new Dictionary<string, object?> { ["traceId"] = traceId }
+        ).ExecuteAsync(context);
+
+        return true;
     }
 }
