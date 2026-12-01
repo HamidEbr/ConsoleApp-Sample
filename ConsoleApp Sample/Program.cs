@@ -1,79 +1,143 @@
-در این پروژه شما باید یک سیستم ذخیره‌سازی تراکنش پیاده‌سازی کنید که بتواند داده‌های حساس را به‌گونه‌ای مدیریت کند که حتی با دسترسی مستقیم به دیتابیس نیز اطلاعات تراکنش‌ها (مانند نام ارسال‌کننده، دریافت‌کننده و مبلغ) قابل مشاهده نباشد و فقط از طریق اپلیکیشن و کلید صحیح بازیابی شود. رعایت اصول Masking، Encryption و Data Minimization الزامی است.
-
-چالش اصلی
-پیاده‌سازی رمزگذاری داده‌های تراکنش به‌گونه‌ای که حتی افراد با دسترسی سطح بالا به دیتابیس نیز نتوانند اطلاعات را مشاهده کنند.
-رعایت حداقل‌سازی داده (Data Minimization)؛ یعنی فقط اطلاعات ضروری تراکنش ذخیره شود و داده‌های غیرضروری حذف یا Mask شوند.
-نحوه اجرا
-پروژه به صورت Console App با .NET 10 طراحی شده است.
-برای اجرای پروژه کافی است دستور زیر را در دایرکتوری پروژه اجرا کنید:
-dotnet run --project DotnetPrivacyTransaction
-
-مستندات اولیه
-پروژه فاقد وابستگی به پکیج‌های جانبی است و فقط از پکیج‌های پایه‌ای .NET استفاده شده است.
-اگر نیاز به رمزگذاری دارید می‌توانید از کلاس‌های Aes و System.Security.Cryptography استفاده کنید.
-ساختار پروژه به صورت ساده و قابل فهم است و می‌توانید به راحتی بخش‌های مختلف را تغییر دهید.
-راهنمایی (Hint)
-برای پیاده‌سازی صحیح privacy باید قبل از ذخیره‌سازی تراکنش، داده‌های حساس را رمزگذاری کنید.
-دقت کنید که اطلاعات غیرضروری یا حساس که برای عملکرد سیستم لازم نیست، نباید ذخیره شود یا باید Mask شود.
-کلید رمزگذاری باید به صورت امن و خارج از دسترس افراد غیرمجاز نگهداری شود.
-برای تست، می‌توانید کلید را به صورت ثابت در کد قرار دهید اما در محیط واقعی باید مدیریت امن کلید را در نظر بگیرید.
-
-  using System;
-using System.Collections.Generic;
-
-namespace DotnetPrivacyTransaction
+مرحله اول: تعریف مدل Transaction
+به‌جای ذخیره اطلاعات خام، اطلاعات رمزگذاری‌شده را نگهداری می‌کنیم.
+public class Transaction
 {
-    public class Transaction
+    public Guid Id { get; set; }
+
+    public string EncryptedData { get; set; }
+}
+
+
+چرا؟
+
+چون دیگر فیلدهایی مثل نام فرستنده، نام گیرنده و مبلغ به‌صورت مستقیم در دیتابیس ذخیره نمی‌شوند.
+مرحله دوم: پیاده‌سازی Encryption
+using System.Security.Cryptography;
+using System.Text;
+
+public class EncryptionService
+{
+    private readonly byte[] _key;
+
+    public EncryptionService(byte[] key)
     {
-        public Guid Id { get; set; }
-        public string Sender { get; set; }
-        public string Receiver { get; set; }
-        public decimal Amount { get; set; }
-        public string Description { get; set; }
+        _key = key;
     }
 
-    public class TransactionRepository
+    public string Encrypt(string plainText)
     {
-        private readonly List<Transaction> _transactions = new List<Transaction>();
+        byte[] nonce = RandomNumberGenerator.GetBytes(12);
+        byte[] plainBytes = Encoding.UTF8.GetBytes(plainText);
 
-        public void Save(Transaction transaction)
-        {
-            _transactions.Add(transaction);
-        }
+        byte[] cipherText = new byte[plainBytes.Length];
+        byte[] tag = new byte[16];
 
-        public IEnumerable<Transaction> GetAll()
-        {
-            return _transactions;
-        }
+        using var aes = new AesGcm(_key, 16);
+
+        aes.Encrypt(nonce, plainBytes, cipherText, tag);
+
+        byte[] result = nonce.Concat(tag).Concat(cipherText).ToArray();
+
+        return Convert.ToBase64String(result);
     }
 
-    public class Program
+    public string Decrypt(string encryptedText)
     {
-        public static void Main(string[] args)
+        byte[] data = Convert.FromBase64String(encryptedText);
+
+        byte[] nonce = data[..12];
+        byte[] tag = data[12..28];
+        byte[] cipherText = data[28..];
+
+        byte[] plainBytes = new byte[cipherText.Length];
+
+        using var aes = new AesGcm(_key, 16);
+
+        aes.Decrypt(nonce, cipherText, tag, plainBytes);
+
+        return Encoding.UTF8.GetString(plainBytes);
+    }
+}
+
+
+مرحله سوم: پیاده‌سازی Repository
+public class TransactionRepository
+{
+    private readonly List<Transaction> _transactions = new();
+
+    private readonly EncryptionService _encryption;
+
+    public TransactionRepository(EncryptionService encryption)
+    {
+        _encryption = encryption;
+    }
+
+    public void Save(Transaction transaction)
+    {
+        string json = System.Text.Json.JsonSerializer
+            .Serialize(new
+            {
+                transaction.Sender,
+                transaction.Receiver,
+                transaction.Amount
+            });
+
+        var encrypted = new Transaction
         {
-            var repo = new TransactionRepository();
-            var t1 = new Transaction
-            {
-                Id = Guid.NewGuid(),
-                Sender = "Ali",
-                Receiver = "Sara",
-                Amount = 1000,
-                Description = "Payment for services"
-            };
-            repo.Save(t1);
-            var t2 = new Transaction
-            {
-                Id = Guid.NewGuid(),
-                Sender = "Nima",
-                Receiver = "Reza",
-                Amount = 500,
-                Description = "Refund"
-            };
-            repo.Save(t2);
-            foreach (var t in repo.GetAll())
-            {
-                Console.WriteLine($"Sender: {t.Sender}, Receiver: {t.Receiver}, Amount: {t.Amount}, Desc: {t.Description}");
-            }
+            Id = transaction.Id,
+            EncryptedData = _encryption.Encrypt(json)
+        };
+
+        _transactions.Add(encrypted);
+    }
+
+    public IEnumerable<string> GetAll()
+    {
+        foreach (var transaction in _transactions)
+        {
+            yield return _encryption.Decrypt(transaction.EncryptedData);
         }
     }
 }
+
+
+مرحله چهارم: اجرای برنامه
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+class Program
+{
+    static void Main()
+    {
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+
+        var encryption = new EncryptionService(key);
+
+        var repo = new TransactionRepository(encryption);
+
+        var t1 = new
+        {
+            Id = Guid.NewGuid(),
+            Sender = "Ali",
+            Receiver = "Sara",
+            Amount = 1000m
+        };
+
+        repo.Save(new Transaction
+        {
+            Id = t1.Id,
+            Sender = t1.Sender,
+            Receiver = t1.Receiver,
+            Amount = t1.Amount
+        });
+
+        foreach (var data in repo.GetAll())
+        {
+            Console.WriteLine(data);
+        }
+    }
+}
+
+
+نکته: برای کامل شدن این نمونه، در کلاس Transaction باید سه property مربوط به Sender، Receiver و Amount را نیز تعریف کنی؛ چون Repository هنگام ذخیره‌سازی به آن‌ها دسترسی دارد. همچنین در پروژه واقعی، کلید باید از یک منبع امن و پایدار دریافت شود، نه اینکه در هر اجرای برنامه دوباره تولید شود.
