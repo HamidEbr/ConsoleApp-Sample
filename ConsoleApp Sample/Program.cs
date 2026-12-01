@@ -1,62 +1,20 @@
-using System.Diagnostics;
-using Microsoft.AspNetCore.Diagnostics;
-
-var builder = WebApplication.CreateBuilder(args);
-builder.Services.AddProblemDetails();
-builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
-
-var app = builder.Build();
-app.UseExceptionHandler();
-
-app.MapGet("/business", IResult () =>
-    throw new BusinessException("The order is already closed."));
-
-app.MapGet("/system", IResult () =>
-    throw new NullReferenceException("Unexpected null value."));
-
-app.MapGet("/external", IResult () =>
-    throw new ExternalServiceException(
-        "Payment service call failed.",
-        new HttpRequestException("Connection failed.")));
-
-app.Run();
-
-sealed class BusinessException(string message) : Exception(message) { }
-
-sealed class ExternalServiceException(string message, Exception inner)
-    : Exception(message, inner) { }
-
-sealed class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logger)
-    : IExceptionHandler
+مرضیه این پروژه چنتا فایل جدا داره که من واست با کامنت اسماشون رو نوشتم
+تو صورت سوال خواسته با میدلور حل بشه خودشم یه فایل به همین اسم قرار داده ولی راه حل تو میدلور نیست اسم فایل رو تغییر داده به GlobalExceptionHandler
+ولی باید این باشه ExceptionHandlingMiddleware
+بگو این رو تغییر بده 
+public class ExceptionHandlingMiddleware
 {
-    public async ValueTask<bool> TryHandleAsync(
-        HttpContext context, Exception exception, CancellationToken ct)
+    private readonly RequestDelegate _next;
+    public ExceptionHandlingMiddleware(RequestDelegate next)
     {
-        var traceId = Activity.Current?.Id ?? context.TraceIdentifier;
+        _next = next;
+    }
 
-        var (status, type, title, detail) = exception switch
-        {
-            BusinessException ex => (409, "business", "Business conflict", ex.Message),
-            ExternalServiceException => (502, "external", "Upstream failure",
-                "The external service could not complete the request."),
-            _ => (500, "system", "Internal server error",
-                "An unexpected error occurred.")
-        };
-
-        if (exception is BusinessException)
-            logger.LogWarning("Business conflict. TraceId: {TraceId}", traceId);
-        else
-            logger.LogError(exception, "{ErrorType} failure. TraceId: {TraceId}",
-                type, traceId);
-
-        await Results.Problem(
-            statusCode: status,
-            type: $"urn:problem:{type}",
-            title: title,
-            detail: detail,
-            extensions: new Dictionary<string, object?> { ["traceId"] = traceId }
-        ).ExecuteAsync(context);
-
-        return true;
+    public async Task InvokeAsync(HttpContext context)
+    {
+        await _next(context);
     }
 }
+
+در ضمن فایل های BusinessException و ExternalServiceException رو هم هیچ تغییری نداده خالیه
+بگو یه پیاده سازی حداقلی داشته باشه
